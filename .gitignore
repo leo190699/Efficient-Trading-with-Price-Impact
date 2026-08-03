@@ -3,3 +3,7 @@ __pycache__/
 .ipynb_checkpoints/
 tmp/
 .DS_Store
+.venv/
+.env
+data/
+*.pdf
