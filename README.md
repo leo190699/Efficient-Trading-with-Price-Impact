@@ -1,52 +1,55 @@
 # Efficient Trading with Transient Price Impact
 
-Quantitative research notebook on empirical price impact, optimal linear feedback policies, and neural controls under transient nonlinear impact.
+[Research notebook](efficient_trading_price_impact.ipynb) · [Calibration code](impact.py) · [Regression tests](tests/test_impact.py)
 
-## Research questions
+How does the decay of price impact affect a trading policy? This study links a one-day empirical calibration, a continuous-time linear policy and three neural controls. The latter two experiments use the paper's calibration and run independently of the market file.
 
-- How do linear Obizhaeva-Wang and nonlinear Alfonsi-Fruth-Schied impact maps fit observed signed order flow?
-- How sensitive is the Sharpe ratio of the optimal linear policy to its effective impact parameters?
-- How do linear, feed-forward, and power-transformed neural policies compare in the discrete model?
+## Run locally
 
-## Main results
-
-- The nonlinear AFS specification and a power-law kernel (PL) both improve modestly on OW within the one-day sample, although none of the three models beat a constant-return baseline on the held-out time block. A paired Wilcoxon test on squared test-set residuals is reported alongside every RMSE comparison, since a percentage RMSE gain on one held-out block is not by itself evidence of a real effect.
-- The closed-form risk and PnL formulas are independently validated with stationary Gaussian covariance calculations at machine precision.
-- The Section 6.2 linear Sharpe levels are recovered from the paper's stated calibration, but by optimizing two free parameters per regime rather than by evaluating the formula at the published Figure 1 coordinates. A beta_bar sensitivity profile shows the Sharpe objective is nearly flat in that parameter (its optimum sits close to the true decay in every regime), and plugging the published coordinates directly into the formula yields Sharpe ratios 11-53% below the formula's own optimum.
-- The three Appendix C.2 network architectures are trained end to end with backpropagation through the impact-state recursion and a moving ergodic initializer, now seeded from a warm-up rollout under the simulator's own dynamics rather than a covariance built for a different state convention. NetPower achieves the best validation objective, followed by NetLinear, a closed-form analytical baseline, and NetSimple; a misspecification check confirms NetPower keeps its edge over NetSimple even when the scoring exponent differs from the one baked into its architecture.
-
-## Implementation notes
-
-- **Irregular-time recursion.** The impact state recursion `J_t = exp(-beta * dt_t) * J_{t-1} + q_t` uses the exact observed gap between timestamps, not a fixed one-step decay. At a half-life of around 4 seconds, a 30-second gap decays to `exp(-30/4) * J approx 0.0006 * J`, while an equal-interval approximation would give `exp(-1) * J approx 0.37 * J` — an order-of-magnitude difference that matters whenever the data has gaps.
-- **Chronological holdout.** The empirical section uses a strict chronological split: 60% training, 20% validation (for hyperparameter selection: decay/kernel shape and exponent), and 20% test, evaluated once after every modeling choice is frozen. The normalization volume used to scale signed order flow is computed from the training+validation (development) rows only, so no information from the test block leaks into the feature scale before the test set is ever touched.
-
-## Limitations
-
-- The impact parameter lambda is estimated from mid-price returns, not from realized execution costs. Mid-price impact and execution cost diverge because the latter also includes bid-ask spread crossing and adverse selection on partial fills. Lambda estimated this way therefore understates the true cost of the optimal policy, and the Task 2 Sharpe ratios should be read as upper bounds. A stronger calibration would require signed transaction data with fill prices.
-- The Task 2 impact-cost formula follows a Stratonovich convention (execution at the interval's time-average price); the Itô correction is on the order of a few percent of PnL — small, but not negligible next to the roughly 3% linear-vs-neural Sharpe gap reported in Section 6.2.
-
-## Repository
-
-- `efficient_trading_price_impact.ipynb`: research notebook with methodology, equations, diagnostics, and figures. Task 2 and Task 3 are self-contained (no external data) and their outputs in the committed notebook reflect a real, verified end-to-end run; Task 1 requires the private market data described below and its cells must be re-run locally to populate real numbers.
-- `requirements.txt`: Python dependencies required to rerun the analysis.
-
-The source paper, task sheet, and market data are not redistributed. To rerun the empirical section with an authorized copy of the data, place `merged_data.csv` in `data/` or set the `MARKET_DATA_PATH` environment variable.
+Use Python 3.11–3.13 in the repository root. The full neural training run uses a CPU.
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-jupyter lab efficient_trading_price_impact.ipynb
+python -m pip install -r requirements.txt
+python -m pytest -q
+python -m jupyter lab efficient_trading_price_impact.ipynb
 ```
 
-## Scope
+Select **Run All**. Without a local CSV, the notebook skips the empirical cells and proceeds to the analytical and neural experiments. An explicit but invalid `MARKET_DATA_PATH` raises an error.
 
-The empirical analysis uses a single day of processed market data and should not be interpreted as a causal estimate of price impact. The neural experiment uses a reduced CPU budget and is intended to validate the algorithm, not reproduce the paper's GPU results to the reported decimals. NetLinear's best validation epoch lands at the final epoch of the fixed 24-epoch budget, so it may not yet be fully converged; NetSimple and NetPower peak a few epochs earlier. An analytical closed-form baseline is included specifically so this is a measurable statement rather than a qualitative one.
+## Empirical calibration
+
+Use an authorized file at `data/merged_data.csv` or set `MARKET_DATA_PATH`. The CSV needs the following columns.
+
+| Fields | Assumptions |
+|---|---|
+| `ts_event` | Unique timestamps on a one-second grid spanning less than 24 hours. Gaps are allowed. |
+| `bid_fill`, `ask_fill`, `Signed Volume` | Nonnegative fills. Signed volume equals bid fills minus ask fills. |
+| `best_bid`, `best_ask`, `mid_price` | Finite quotes, an uncrossed spread and a positive mid-price. |
+
+The file must contain at least ten observations and positive development volume. Sort by time and use 60% of the rows for fitting, 20% for model selection and 20% for testing. Normalize by gross volume in the first 80% and refit the selected specifications there. The first price has no observed return. Held-out R² uses the same development mean as the constant-return baseline.
+
+The exponential model uses decay $2^{-\Delta t/h}$ for half-life $h$. A 30-second gap at a four-second half-life retains about 0.55% of the previous impact. The power-law comparison uses a causal 300-second kernel. Missing seconds are treated as zero flow.
+
+The original one-day study reported negative held-out R² for all three models. These historical estimates require the private CSV to reproduce. The tests use artificial series to check time alignment, holdout isolation and degenerate cases. Paired signed-rank p-values are descriptive because intraday losses can be serially dependent. Mid-price responses alone cannot establish causal execution costs.
+
+## Analytical and neural results
+
+- **Linear policy.** An independent stationary covariance calculation checks risk and PnL in three regimes. Optimizing both effective parameters recovers the reported Sharpe levels. Evaluating the published coordinates directly gives values about 11–53% lower than the optimized values in this implementation. The notebook shows the sensitivity profile and the unresolved parameter discrepancy.
+- **Neural control.** The notebook trains three architectures for 24 epochs. A common frozen initializer and shared validation paths make epoch comparisons consistent. The analytical baseline uses the same discrete state convention. Lower scaled validation loss is better.
+
+| Policy | Selected validation loss | Epoch |
+|---|---:|---:|
+| NetPower | −1.3721 | 19 |
+| NetLinear | −1.3185 | 24 |
+| Analytical | −1.2333 | — |
+| NetSimple | −1.0035 | 21 |
+
+These values describe one seeded CPU run. NetLinear reaches its best recorded result at the training limit. A second set of paths tests sensitivity to three scoring exponents. A larger multi-seed study is needed to assess generalization.
 
 ## Reference
 
-Brokmann, X., Gonon, L., He, G., Itkin, D., and Muhle-Karbe, J. (2024), [*Efficient Trading with Price Impact*](https://doi.org/10.2139/ssrn.5014119).
+Brokmann, X., Gonon, L., He, G., Itkin, D., and Muhle-Karbe, J. (2024). [*Efficient Trading with Price Impact*](https://doi.org/10.2139/ssrn.5014119).
 
-## Author
-
-Leolin Kamto
+Leolin Kamto · [MIT license](LICENSE)
